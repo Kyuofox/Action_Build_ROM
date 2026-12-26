@@ -31,6 +31,18 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    # Serialize release writers in this repository. Local-only builds stay independent.
+    concurrency:
+      group: ${{ inputs.GithubRelease && 'marble-android17-release' || github.run_id }}
+      cancel-in-progress: false
+      queue: max
+    permissions:
+      contents: write
+    env:
+      PORT_URL: ${{ inputs.URL }}
+      BASE_URL: ${{ inputs.VENDOR_URL }}
+      DECRYPTION: ${{ inputs.DECRYPTION }}
+      PERFECTICON: ${{ inputs.PERFECTICON }}
     steps:
       # setup-ndk downloads, extracts, and caches on the root filesystem. Run it
       # before maximize-build-space limits root to root-reserve-mb.
@@ -59,9 +71,12 @@ jobs:
           persist-credentials: false
       - name: 准备所需环境
         run: |
+          echo 'NDK=${{ steps.setup-ndk.outputs.ndk-path }}' >> "$GITHUB_ENV"
           sudo timedatectl set-timezone Asia/Shanghai
           sudo apt-get update
-          sudo apt-get install -y python3 aria2 curl patchelf p7zip-full zstd cmake ninja-build e2fsprogs
+          packages=(python3 aria2 curl patchelf p7zip-full cpio unzip zstd cmake ninja-build e2fsprogs)
+          if [[ '${{ inputs.OneDrive }}' == true ]]; then packages+=(rclone); fi
+          sudo apt-get install -y "${packages[@]}"
           sudo pip install google protobuf
           rustup target list --installed | grep -qx 'aarch64-linux-android' || rustup target add aarch64-linux-android
       # The checkout above supplies the local action. Cache only release binaries in this public repo.
@@ -70,44 +85,27 @@ jobs:
         uses: ./.github/actions/native-cache
         with:
           ndk: ${{ steps.setup-ndk.outputs.ndk-path }}
-      - name: 构建 ROM
+      - name: 下载系统包并准备 ClearKey
+        run: bash tools/rom/ci.sh download
+      - name: 提取底包和移植包
+        run: bash tools/rom/ci.sh unpack
+      - name: 适配 Vendor Boot 和内核模块
+        run: bash tools/rom/ci.sh boot
+      - name: 安装红外、蓝牙音频和 ClearKey 服务
+        run: bash tools/rom/ci.sh services
+      - name: 修补启动镜像、系统和 Vendor
+        run: bash tools/rom/ci.sh patch
+      - name: 并行打包 EROFS 分区
+        run: bash tools/rom/ci.sh partitions
+      - name: 合成 super.img
+        run: bash tools/rom/ci.sh super
+      - name: 压缩刷机包并计算 MD5
+        run: bash tools/rom/ci.sh zip
+      - name: 发布 GitHub 分卷和 OneDrive 整包
+        if: ${{ inputs.GithubRelease || inputs.OneDrive }}
         env:
-          PORT_URL: ${{ inputs.URL }}
-          BASE_URL: ${{ inputs.VENDOR_URL }}
-        run: |
-          sudo bash "$GITHUB_WORKSPACE"/make.sh \
-            "$PORT_URL" \
-            "$BASE_URL" \
-            "${{ github.event.inputs.DECRYPTION }}" \
-            "${{ github.event.inputs.PERFECTICON }}" \
-            "$GITHUB_ENV" \
-            "$GITHUB_WORKSPACE" \
-            "${{ steps.setup-ndk.outputs.ndk-path }}" \
-            "$(rustup which cargo)"
-      - name: 处理 ROM
-        run: |
-          mkdir -p "$GITHUB_WORKSPACE"/GithubRelease
-          cd "$GITHUB_WORKSPACE"/GithubRelease
-          sudo split -b 1536M -d "$GITHUB_WORKSPACE"/zip/${{ env.rom_name }} ${{ env.rom_name }}
-          cd "$GITHUB_WORKSPACE"
-          touch file.log
-          echo -e "移植机型: ${{ env.model }}\n\n底包版本: ${{ env.vendor_os_version }}\n底包安全补丁版本: ${{ env.vendor_security_patch }}\n底包基线版本: ${{ env.origin_base_line}}\n底包vendor基线版本: ${{ env.vendor_base_line}}\n\n移植包版本: ${{ env.port_os_version }}\n移植包安全补丁版本: ${{ env.port_security_patch }}\n移植包基线版本: ${{ env.port_base_line }}" > file.log
-      - if: ${{ github.event.inputs.GithubRelease == 'true' }}
-        name: 上传到 Github Release
-        uses: ncipollo/release-action@main
-        with:
-          artifacts: ${{ github.workspace }}/GithubRelease/*
-          name: ${{ env.port_os_version }}
-          tag: ${{ env.port_os_version }}
-          bodyFile: "${{ github.workspace }}/file.log"
-          allowUpdates: true
-          artifactErrorsFailBuild: true
-          token: ${{ secrets.GITHUB_TOKEN }}
-      - if: ${{ github.event.inputs.OneDrive == 'true' }}
-        name: 上传到 OneDrive
-        run: |
-          sudo -v ; curl https://rclone.org/install.sh | sudo bash
-          mkdir -p ~/.config/rclone/
-          echo ${{ secrets.RCLONE_CONFIG }} > base64.txt
-          base64 --decode base64.txt > ~/.config/rclone/rclone.conf
-          rclone copy -P "$GITHUB_WORKSPACE"/zip/${{ env.rom_name }} od:/HyperOS-Porting
+          RELEASE_ENABLED: ${{ inputs.GithubRelease }}
+          ONEDRIVE_ENABLED: ${{ inputs.OneDrive }}
+          GH_TOKEN: ${{ inputs.GithubRelease && github.token || '' }}
+          RCLONE_CONFIG_B64: ${{ inputs.OneDrive && secrets.RCLONE_CONFIG || '' }}
+        run: bash tools/rom/ci.sh publish
