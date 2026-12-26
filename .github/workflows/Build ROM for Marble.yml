@@ -56,17 +56,28 @@ jobs:
           repository: Kyuofox/Action_Build_Marble_ROM
           ref: android17
           token: ${{ secrets.PRIVATE_TOKEN }}
+          persist-credentials: false
       - name: 准备所需环境
         run: |
           sudo timedatectl set-timezone Asia/Shanghai
-          sudo apt-get install python3 aria2 curl patchelf p7zip-full zstd
+          sudo apt-get update
+          sudo apt-get install -y python3 aria2 curl patchelf p7zip-full zstd cmake ninja-build e2fsprogs
           sudo pip install google protobuf
-          rustup target add aarch64-linux-android
+          rustup target list --installed | grep -qx 'aarch64-linux-android' || rustup target add aarch64-linux-android
+      # The checkout above supplies the local action. Cache only release binaries in this public repo.
+      - name: 复用原生服务
+        if: ${{ inputs.GithubRelease }}
+        uses: ./.github/actions/native-cache
+        with:
+          ndk: ${{ steps.setup-ndk.outputs.ndk-path }}
       - name: 构建 ROM
+        env:
+          PORT_URL: ${{ inputs.URL }}
+          BASE_URL: ${{ inputs.VENDOR_URL }}
         run: |
           sudo bash "$GITHUB_WORKSPACE"/make.sh \
-            "${{ github.event.inputs.URL }}" \
-            "${{ github.event.inputs.VENDOR_URL }}" \
+            "$PORT_URL" \
+            "$BASE_URL" \
             "${{ github.event.inputs.DECRYPTION }}" \
             "${{ github.event.inputs.PERFECTICON }}" \
             "$GITHUB_ENV" \
