@@ -74,10 +74,10 @@ jobs:
           echo 'NDK=${{ steps.setup-ndk.outputs.ndk-path }}' >> "$GITHUB_ENV"
           sudo timedatectl set-timezone Asia/Shanghai
           sudo apt-get update
-          packages=(python3 aria2 curl patchelf p7zip-full cpio unzip zstd cmake ninja-build e2fsprogs)
+          packages=(python3 python3-protobuf aria2 curl patchelf p7zip-full cpio unzip zstd cmake ninja-build e2fsprogs)
           if [[ '${{ inputs.OneDrive }}' == true ]]; then packages+=(rclone); fi
           sudo apt-get install -y "${packages[@]}"
-          sudo pip install google protobuf
+          sudo python3 -c 'from google.protobuf.internal import builder'
           rustup target list --installed | grep -qx 'aarch64-linux-android' || rustup target add aarch64-linux-android
       # The checkout above supplies the local action. Cache only release binaries in this public repo.
       - name: 复用原生服务
@@ -85,23 +85,9 @@ jobs:
         uses: ./.github/actions/native-cache
         with:
           ndk: ${{ steps.setup-ndk.outputs.ndk-path }}
-      - name: 下载系统包并准备 ClearKey
-        run: bash tools/rom/ci.sh download
-      - name: 提取底包和移植包
-        run: bash tools/rom/ci.sh unpack
-      - name: 适配 Vendor Boot 和内核模块
-        run: bash tools/rom/ci.sh boot
-      - name: 安装红外、蓝牙音频和 ClearKey 服务
-        run: bash tools/rom/ci.sh services
-      - name: 修补启动镜像、系统和 Vendor
-        run: bash tools/rom/ci.sh patch
-      - name: 并行打包 EROFS 分区
-        run: bash tools/rom/ci.sh partitions
-      - name: 合成 super.img
-        run: bash tools/rom/ci.sh super
-      - name: 压缩刷机包并计算 MD5
-        run: bash tools/rom/ci.sh zip
-      - name: 发布 GitHub 分卷和 OneDrive 整包
+      - name: 构建 ROM
+        run: bash tools/rom/ci.sh build
+      - name: 上传 ROM
         if: ${{ inputs.GithubRelease || inputs.OneDrive }}
         env:
           RELEASE_ENABLED: ${{ inputs.GithubRelease }}
